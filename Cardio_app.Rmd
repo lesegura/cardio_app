@@ -15,11 +15,13 @@ if(!l10n_info()[["UTF-8"]]) Sys.setlocale("LC_CTYPE","English_United States.utf8
 library(shiny)
 py <- Sys.getenv("KARDIA_PYTHON",file.path(Sys.getenv("USERPROFILE"),".cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe"))
 src <- Sys.getenv("KARDIA_SOURCE",file.path("..","Kardia"))
-dest <- Sys.getenv("KARDIA_DATA",file.path(Sys.getenv("LOCALAPPDATA"),"KardiaPilot"))
+dest <- Sys.getenv("KARDIA_DATA",file.path(Sys.getenv("LOCALAPPDATA"),"KardiaAssigned"))
 dir.create(dest,recursive=TRUE,showWarnings=FALSE)
-files <- list.files(src,"^[[:alnum:]_-]+[.]pdf$",full.names=TRUE,ignore.case=TRUE)
-ids <- tools::file_path_sans_ext(basename(files))
-stopifnot(length(ids)>0,!anyDuplicated(tolower(ids)))
+# A hosted session must have a roster and a server-side PDF secret.
+cloud <- identical(tolower(Sys.getenv("KARDIA_BACKEND","local")), "dropbox")
+stopifnot(tolower(Sys.getenv("KARDIA_BACKEND","local")) %in% c("local","dropbox"))
+roster <- Sys.getenv("KARDIA_ASSIGNMENTS",file.path(dest,"asignaciones.xlsx"))
+secret <- Sys.getenv("KARDIA_PDF_PASSWORD")
 ```
 
 ```{r fields, include=FALSE}
@@ -213,6 +215,7 @@ schema <- jsonlite::fromJSON(r"---([
 # Multiple findings may coexist. Preserve options without supplied codes as text.
 schema <- lapply(schema,unlist)
 nm <- strsplit("registro_ensanut tercer_electrodo calidad interpretacion_kardia fc_kardia ritmo fc eje_qrs pr_ms qrs_ms qt_ms qtc_fridericia_ms hvi hvd cai cad repolarizacion depresion_st elevacion_st ondas_q conduccion_iv conduccion_av pausas ectopia_sv ectopia_v conclusion conteo_sv_30s conteo_v_30s carga_sv_pct carga_v_pct estado"," ")[[1]]
+nm <- c(nm,"nombre_lector","apellidos_lector")
 multi <- c(14,17:25)
 nums <- c(5,7,9:12,27:28)
 opts <- lapply(schema,function(x){
@@ -230,9 +233,99 @@ writeLines(enc2utf8(r"---(import sys,json,io,base64
 import pypdfium2 as pdf
 import openpyxl as xl
 from openpyxl.styles import Font,PatternFill
+import os,re,unicodedata,urllib.request,urllib.parse
+from pathlib import Path
+
+# Use Dropbox's two read endpoints only. Keep tokens inside the server process.
+def post(url,body,headers):
+    with urllib.request.urlopen(urllib.request.Request(url,data=body,headers=headers),timeout=25) as response:
+        return response.read()
+
+def authorization():
+    token=os.getenv('DROPBOX_ACCESS_TOKEN')
+    if not token:
+        args=dict(grant_type='refresh_token',refresh_token=os.environ['DROPBOX_REFRESH_TOKEN'],
+                  client_id=os.environ['DROPBOX_APP_KEY'])
+        if os.getenv('DROPBOX_APP_SECRET'):
+            args['client_secret']=os.environ['DROPBOX_APP_SECRET']
+        token=json.loads(post('https://api.dropboxapi.com/oauth2/token',
+            urllib.parse.urlencode(args).encode(),{'Content-Type':'application/x-www-form-urlencoded'}))['access_token']
+    return {'Authorization':'Bearer '+token}
+
+def remote_files():
+    folder=os.getenv('KARDIA_DROPBOX_FOLDER','/HU/CESPEd/Cardio/Kardia').rstrip('/')
+    headers=dict(authorization(),**{'Content-Type':'application/json'})
+    url='https://api.dropboxapi.com/2/files/list_folder'
+    body={'path':folder,'recursive':False}
+    while True:
+        result=json.loads(post(url,json.dumps(body).encode(),headers))
+        for item in result['entries']:
+            if item['.tag']=='file':
+                yield item['name'],item['path_lower'],item['rev']
+        if not result['has_more']:
+            break
+        url='https://api.dropboxapi.com/2/files/list_folder/continue'
+        body={'cursor':result['cursor']}
+
+def clean(x):
+    if not isinstance(x,str) or not x.strip():
+        raise ValueError('blank')
+    return unicodedata.normalize('NFC',' '.join(x.split()))
+
+# Filter on the server. Each ID can appear only once across the entire workbook.
+def registry(d):
+    roster=Path(d['roster'])
+    names=[clean(d[k]) for k in ('first','last')]
+    if any(len(x)>100 or not x[0].isalpha() for x in names):
+        raise ValueError('name')
+    if roster.is_file():
+        wb=xl.load_workbook(roster,read_only=True,data_only=True)
+        try:
+            rows=iter(wb.active.values)
+            if tuple(next(rows)[:3])!=('registro_ensanut','nombre','apellidos'):
+                raise ValueError('headers')
+            seen=set()
+            allowed=set()
+            for row in rows:
+                if not any(v is not None for v in row[:3]):
+                    continue
+                code,first,last=map(clean,row[:3])
+                if code.casefold() in seen:
+                    raise ValueError('duplicate')
+                seen.add(code.casefold())
+                if [x.casefold() for x in names]==[first.casefold(),last.casefold()]:
+                    allowed.add(code)
+                    names=[first,last]
+        finally:
+            wb.close()
+        if not allowed:
+            raise ValueError('unknown')
+    else:
+        raise ValueError('missing roster')
+    items=remote_files() if d['cloud'] else ((p.name,str(p),'') for p in Path(d['src']).iterdir() if p.is_file())
+    found={}
+    for name,path,rev in items:
+        if not re.fullmatch(r'[A-Za-z0-9_-]+\.pdf',name,re.I):
+            continue
+        code=name[:-4]
+        if code in allowed:
+            if code.casefold() in found:
+                raise ValueError('duplicate PDF')
+            found[code.casefold()]=dict(id=code,path=path,rev=rev)
+    if not found or len(found)!=len(allowed):
+        raise ValueError('missing PDF')
+    return dict(first=names[0],last=names[1],files=[found[k] for k in sorted(found)])
+
+def source(d):
+    if not d.get('cloud'):
+        return d['path']
+    headers=authorization()
+    headers['Dropbox-API-Arg']=json.dumps({'path':d['path'],'rev':d['rev']})
+    return post('https://content.dropboxapi.com/2/files/download',b'',headers)
+
 # Convert one PDF page to a PNG in memory. PDFium indexes pages from zero.
 def render(d):
-    with pdf.PdfDocument(d['path'],password=d['password']) as doc:
+    with pdf.PdfDocument(source(d),password=d['password']) as doc:
         page=doc[int(d['page'])-1]
         b=io.BytesIO()
         page.render(scale=3).to_pil().save(b,'PNG')
@@ -262,7 +355,7 @@ def export(d):
 if __name__=='__main__':
     try:
         d=json.loads(sys.stdin.buffer.readline())
-        print(json.dumps(render(d) if 'path' in d else export(d)))
+        print(json.dumps(registry(d) if 'roster' in d else render(d) if 'path' in d else export(d)))
     except Exception:
         print('{"error":true}')
 
@@ -280,7 +373,7 @@ callpy <- function(data){
  }
  p <- processx::process$new(py,helper,stdin="|",stdout="|",stderr="|")
  on.exit(if(p$is_alive()) p$kill())
- p$write_input(paste0(jsonlite::toJSON(data,auto_unbox=TRUE,na="null"),"\n"))
+ p$write_input(enc2utf8(paste0(jsonlite::toJSON(data,auto_unbox=TRUE,na="null"),"\n")))
 
  ans <- jsonlite::fromJSON(p$read_all_output())
  if(isTRUE(ans$error)) stop("Error de lectura o escritura")
@@ -300,16 +393,18 @@ for(i in 1:26) for(v in if(length(schema[[i]])>1) schema[[i]][-1] else "Entrada 
  dictionary <- append(dictionary,list(c(nm[i],schema[[i]][1],v)))
 for(i in 27:31) dictionary <- append(dictionary,list(c(nm[i],"Piloto",if(i<=28)"N\u00famero de extras\u00edstoles en 30 s" else if(i<=30)"100 * 2 * conteo / FC del lector" else "Pendiente / Borrador / Completo")))
 dictionary <- append(dictionary,list(c("General","Selecci\u00f3n m\u00faltiple","Separador |. Sin c\u00f3digo se conserva el texto. Celda vac\u00eda = sin dato.")))
+for(i in 32:33) dictionary <- append(dictionary,list(c(nm[i],"Lector","Identidad declarada al guardar la lectura")))
 # Include pending IDs. Convert 30-second counts to a percentage of reader HR.
-export <- function(path){
+export <- function(path,ids){
  rows <- lapply(ids,function(id){
   x <- readrec(id)
-  r <- rep(list(NA),31); r[[1]] <- id
+  r <- rep(list(NA),length(nm)); r[[1]] <- id
   for(i in 2:28){
    v <- x[[nm[i]]]
    if(length(v) && !is.na(v[1]) && nzchar(v[1])) r[[i]] <- if(i %in% nums || (!i %in% multi && grepl("^\\d+$",v[1]))) as.numeric(v) else paste(v,collapse="|")
   }
   for(i in 27:28) if(isTRUE(r[[7]]>0)) r[[i+2]] <- 200*r[[i]]/r[[7]]
+  for(i in 32:33) r[[i]] <- x[[nm[i]]] %||% NA_character_
   r[[31]] <- x$estado %||% "Pendiente"
   r
  })
@@ -322,6 +417,7 @@ export <- function(path){
 # Keep the viewer and form independently scrollable.
 ui <- fluidPage(lang="es",tags$head(tags$style(HTML("
 .main-container{max-width:none!important} #header{display:none}
+.welcome{max-width:480px;margin:6vh auto;padding:32px;box-shadow:0 8px 32px #14344712}.welcome .btn{width:100%;padding:12px}
 body{background:#eff4f5;color:#163849;font:15px system-ui;padding:16px}
 header,.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 header{justify-content:space-between}strong{font-size:21px}
@@ -332,22 +428,32 @@ section{background:white;padding:16px;border-radius:12px;min-width:0}
 h4{color:#08756f;font-weight:bold}.selectize-dropdown-content .option{white-space:normal}
 @media(max-width:850px){.layout{display:block}.scroll{height:55vh}}
 "))),tags$header(strong("CESPEd  /  Lectura de ECG"),textOutput("status",inline=TRUE),
- downloadButton("xlsx","Exportar Excel")),uiOutput("main"))
+ uiOutput("download")),uiOutput("main"))
 ```
 
 ```{r reader-session, include=FALSE}
 server <- function(input,output,session){
+ # These values belong to this session. Never accept file paths from the browser.
+ ids <- character(); files <- NULL; who <- NULL
+ sameReader <- function(x) is.null(x$nombre_lector) ||
+   identical(tolower(c(x$nombre_lector,x$apellidos_lector)),tolower(who))
  # Track the report and page separately so page changes preserve edits.
  k <- reactiveVal(1L); pg <- reactiveVal(1L); pic <- reactiveVal(); pw <- reactiveVal()
  revn <- reactiveVal(0); gen <- reactiveVal(0)
  showpage <- function(j,h,key=pw()){
-  z <- tryCatch(callpy(list(path=files[j],password=key,page=h)),error=function(e)NULL)
+  z <- tryCatch(callpy(list(path=files$path[j],rev=files$rev[j],cloud=cloud,password=key,page=h)),error=function(e)NULL)
   if(is.null(z)){showNotification("No se pudo abrir el PDF. Verifique la contrase\u00f1a y el acceso.",type="error");return(FALSE)}
   if(j!=k()) gen(gen()+1)
   k(j);pg(h);pic(z);pw(key);TRUE
  }
  output$main <- renderUI({
-  if(is.null(pw())) return(tags$section(h4("Acceso a los informes"),passwordInput("key","Contrase\u00f1a de los PDF"),actionButton("open","Abrir",class="btn-primary")))
+  if(is.null(pw())) return(tags$section(class="welcome",
+   h4("Lectura de electrocardiogramas"),
+   p("Escriba su nombre tal como aparece en la lista de asignaciones."),
+   textInput("first","Nombre(s)",width="100%"),
+   textInput("last","Apellidos",width="100%"),
+   if(!cloud && !nzchar(secret)) passwordInput("key","Contraseña de los PDF"),
+   actionButton("open","Comenzar lectura",class="btn-primary")))
   div(class="layout",tags$section(div(class="bar",actionButton("back","\u2039"),textOutput("page",inline=TRUE),actionButton("forward","\u203a"),
    tags$label("Zoom"),tags$input(type="range",min=75,max=350,value=100,oninput="document.getElementById('viewer').style.setProperty('--zoom',this.value+'%')"),
    tags$button(class="btn btn-default",onclick="document.getElementById('viewer').requestFullscreen()","Ampliar")),
@@ -355,8 +461,24 @@ server <- function(input,output,session){
    tags$section(div(class="bar",actionButton("prev","\u2039 ECG"),actionButton("nextid","ECG \u203a"),actionButton("draft","Guardar borrador"),actionButton("done","Guardar y avanzar",class="btn-primary")),
    div(class="scroll",id="fields",uiOutput("form"))))
  })
- observeEvent(input$open,showpage(1,1,req(input$key)))
- output$status <- renderText({req(pw());revn();paste(ids[k()], " \u00b7 ",readrec(ids[k()])$estado %||% "Pendiente"," \u00b7 ",sum(sapply(ids,function(id)identical(readrec(id)$estado,"Completo"))),"/",length(ids),"completos")})
+ observeEvent(input$open,{
+  if(!is.null(pw())) return()
+  first <- trimws(input$first %||% "")
+  last <- trimws(input$last %||% "")
+  if(!nzchar(first)||!nzchar(last)) return(showNotification("Complete su nombre y apellidos.",type="error"))
+  key <- if(cloud || nzchar(secret)) secret else input$key %||% ""
+  if(!nzchar(key)) return(showNotification("Falta la contraseña de los PDF.",type="error"))
+  z <- tryCatch(callpy(list(first=first,last=last,roster=roster,cloud=cloud,src=src)),error=function(e)NULL)
+  if(is.null(z)) return(showNotification("No se pudo cargar su lista. Verifique su nombre, las asignaciones y el acceso a los PDF.",type="error"))
+  who <<- c(z$first,z$last)
+  files <<- z$files
+  ids <<- files$id
+  if(!all(vapply(ids,function(id)sameReader(readrec(id)),logical(1))))
+   return(showNotification("Hay lecturas de otro lector. Consulte al coordinador.",type="error"))
+  showpage(1,1,key)
+ })
+ output$download <- renderUI({req(pw());downloadButton("xlsx","Exportar mis ECG")})
+ output$status <- renderText({req(pw());revn();paste(who[1],who[2],"/",ids[k()], " \u00b7 ",readrec(ids[k()])$estado %||% "Pendiente"," \u00b7 ",sum(sapply(ids,function(id)identical(readrec(id)$estado,"Completo"))),"/",length(ids),"completos")})
  output$page <- renderText(paste("P\u00e1gina",pg(),"de",req(pic())$n))
  output$image <- renderUI(tags$img(id="trace",style="width:var(--zoom,100%)",src=paste0("data:image/png;base64,",req(pic())$img)))
  observeEvent(input$back,if(pg()>1)showpage(k(),pg()-1))
@@ -382,8 +504,14 @@ server <- function(input,output,session){
   for(i in nums)if(isTRUE(x[[nm[i]]]<0))return(fail("Revise los valores negativos."))
   for(i in multi) {v <- x[[nm[i]]];if(length(v)>1 && "0"%in%v)return(fail(paste("Revise la opci\u00f3n 0 en",schema[[i]][1])))}
   if(done && (!nzchar(x$calidad %||% "")||!nzchar(x$tercer_electrodo)||(x$calidad!="3"&&!nzchar(x$conclusion %||% ""))))return(fail("Indique electrodo, calidad y, si es interpretable, conclusi\u00f3n."))
-  id <- ids[k()];old <- readrec(id)
+  id <- ids[k()]
+  lock <- file.path(dest,paste0(id,".lock"))
+  if(!dir.create(lock,showWarnings=FALSE))return(fail("ECG en uso. Intente nuevamente."))
+  on.exit(unlink(lock,recursive=TRUE))
+  old <- readrec(id)
+  if(!sameReader(old))return(fail("Este ECG ya tiene otro lector."))
   if(!done && identical(old[nm[2:28]],x))return(TRUE)
+  x$nombre_lector <- who[1]; x$apellidos_lector <- who[2]
   x$estado <- if(done)"Completo" else "Borrador"
   tmp <- tempfile(tmpdir=dest)
   saveRDS(x,tmp)
@@ -402,7 +530,7 @@ server <- function(input,output,session){
  observeEvent(input$nextid,move(1))
  observeEvent(input$draft,move(0))
  observeEvent(input$done,move(1,TRUE))
- output$xlsx <- downloadHandler(filename="Lecturas.xlsx",content=function(file){req(pw());export(file)})
+ output$xlsx <- downloadHandler(filename="Lecturas.xlsx",content=function(file){req(pw());export(file,ids)})
 }
 ```
 
