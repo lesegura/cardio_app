@@ -370,6 +370,7 @@ The allowlist limits which new files Git normally shows. It cannot protect files
 !/LEEME.txt
 !/README.md
 !/requirements.txt
+!/ANNOTATED_CODE.md
 ~~~
 
 ## schema.json
