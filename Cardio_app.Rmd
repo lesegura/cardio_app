@@ -1,0 +1,415 @@
+---
+title: "CESPEd | Lectura de ECG"
+output:
+  html_document:
+    self_contained: false
+runtime: shiny
+---
+
+<!-- Run with RStudio Run Document or Iniciar.cmd. The source contains the entire application.
+Each session constructs its own controls and uses the last saved reading for each ID. -->
+
+```{r setup, include=FALSE}
+# Resolve the local tools and read-only PDF folder. IDs stay as text.
+if(!l10n_info()[["UTF-8"]]) Sys.setlocale("LC_CTYPE","English_United States.utf8")
+library(shiny)
+py <- Sys.getenv("KARDIA_PYTHON",file.path(Sys.getenv("USERPROFILE"),".cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe"))
+src <- Sys.getenv("KARDIA_SOURCE",file.path("..","Kardia"))
+dest <- Sys.getenv("KARDIA_DATA",file.path(Sys.getenv("LOCALAPPDATA"),"KardiaPilot"))
+dir.create(dest,recursive=TRUE,showWarnings=FALSE)
+files <- list.files(src,"^[[:alnum:]_-]+[.]pdf$",full.names=TRUE,ignore.case=TRUE)
+ids <- tools::file_path_sans_ext(basename(files))
+stopifnot(length(ids)>0,!anyDuplicated(tolower(ids)))
+```
+
+```{r fields, include=FALSE}
+# The first item of each array is the label. Remaining items are choices.
+# Keep the original 26 positions aligned with the export names below.
+schema <- jsonlite::fromJSON(r"---([
+  [
+    "REGISTRO ENSANUT"
+  ],
+  [
+    "TERCER ELECTRODO",
+    "0 RODILLA",
+    "1 PIE/PIERNA"
+  ],
+  [
+    "CALIDAD",
+    "0 \u00f3ptima (interpretable) (30 segundos de l\u00ednea basal estable con ondas n\u00edtidas sin artefactos ni movimientos)",
+    "1 adecuada (interpretable) (>20 segundos de l\u00ednea basal inestable con ondas definidas pero no n\u00edtidas, poca ondulaci\u00f3n respiratoria que no distorsiona sus componentes, sin artefactos)",
+    "2 inadecuada (interpretable) (al menos 10 segundos de l\u00ednea basal inestable, ondas definidas pero no n\u00edtidas, marcada ondulaci\u00f3n respiratoria de l\u00ednea de base que no distorsiona sus componentes, artefactos menores como temblor o radiofrecuencia)",
+    "3 deficiente (no interpretable) (calidad de registro no intepretable por marcado inestabilidad de l\u00ednea de base, movimiento, artefactos, p\u00e9rdida de se\u00f1al)"
+  ],
+  [
+    "INTERPRETACION POR KARDIA",
+    "0 posible fibrilaci\u00f3n auricular",
+    "1 bradicardia (<50 lpm)",
+    "2 normal (50-100 lpm)",
+    "3 taquicardia (>100 lpm)",
+    "4 sin clasificar",
+    "5 ilegible"
+  ],
+  [
+    "FC KARDIA (lpm)"
+  ],
+  [
+    "RITMO",
+    "0 sinusal",
+    "1 fibrilaci\u00f3n auricular",
+    "2 bradicardia sinusal",
+    "3 taquicardia sinusal",
+    "4 ritmo auricular migratorio",
+    "5 ritmo nodal",
+    "6 ritmo idioventricular",
+    "7 arritmia sinusal respirof\u00e1sica",
+    "8 taquicardia auricular multifocal"
+  ],
+  [
+    "FRECUENCIA CARDIACA (lpm)"
+  ],
+  [
+    "EJE ELECTRICO DEL COMPLEJO QRS (grados)",
+    "0 normal = de -29\u00b0 a +119",
+    "1 desviado a la izquierda (de -30\u00b0 a -89\u00b0)",
+    "2 desviado a la derecha (de +120\u00b0 a +179\u00b0)",
+    "3 desviado a extrema derecha o indeterminado (de -90\u00b0 a -179\u00b0)"
+  ],
+  [
+    "INTERVALO PR (ms)"
+  ],
+  [
+    "COMPLEJO QRS (ms)"
+  ],
+  [
+    "INTERVALO QT (ms)"
+  ],
+  [
+    "INTERVALO QTc (FRIDERICIA) (ms)"
+  ],
+  [
+    "POSIBLE HIPERTROFIA VENTRICULAR IZQUIERDA",
+    "0 ausente = normal",
+    "1 posible = criterio de onda R en AvL >11 mm o >16 mm con hemibloqueo anterior",
+    "2 posible = criterio Romhilt-Estes onda R o S >20 mm"
+  ],
+  [
+    "POSIBLE HIPERTROFIA VENTRICULAR DERECHA?",
+    "onda S prominentes D1-D2-D3",
+    "patr\u00f3n qR en AvR (onda R >5 mm)"
+  ],
+  [
+    "POSIBLE CRECIMIENTO AURICULAR IZQUIERDO?",
+    "0 ausente = normal",
+    "1 posible (onda P \"ancha\" en DII > 2.5 mm con patr\u00f3n mitrale)"
+  ],
+  [
+    "POSIBLE CRECIMIENTO AURICULAR DERECHO?",
+    "0 ausente = normal",
+    "1 posible (onda P \"picuda\" en DII > 2.5 mm)"
+  ],
+  [
+    "TRASTORNO EN REPOLARIZACION",
+    "0 ausente = normal",
+    "1 negativas asim\u00e9tricas derivaciones laterales",
+    "2 negativas asim\u00e9tricas derivaciones inferiores",
+    "3 negativas asim\u00e9tricas derivaciones inferiores y laterales",
+    "4 negativas sim\u00e9tricas derivaciones laterales",
+    "5 negativas sim\u00e9tricas derivaciones inferiores",
+    "6 negativas asim\u00e9tricas derivaciones inferiores y laterales"
+  ],
+  [
+    "DEPRESION DEL SEGMENTO ST",
+    "0 ausente = normal",
+    "1 pendiente horizontal derivaciones laterales",
+    "2 pendiente horizontal derivaciones inferiores",
+    "3 pendiente ascendente derivaciones laterales",
+    "4 pendiente ascendente derivaciones inferiores",
+    "5 pendiente descendente derivaciones inferiores",
+    "6  pendiente descendente derivaciones laterales",
+    "combinaciones inferiores y laterales"
+  ],
+  [
+    "ELEVACION DEL SEGMENTO ST",
+    "0 ausente = normal",
+    "1 repolarizaci\u00f3n precoz derivaciones inferiores",
+    "2 repolarizaci\u00f3n precoz derivaciones laterales",
+    "3 repolarizaci\u00f3n precoz derivaciones inferiores y laterales",
+    "4 posible patr\u00f3n pericard\u00edtico difuso",
+    "5 sin clara posible etiolog\u00eda? (pudiera ser por HVI, aneurisma, STEMI)"
+  ],
+  [
+    "ONDAS Q PATOLOGICAS",
+    "0 ausente = normal",
+    "1 dos derivaciones inferiores",
+    "2 tres derivaciones inferiores",
+    "3 derivaciones laterales"
+  ],
+  [
+    "ALTERACION EN CONDUCCION INTRAVENTRICULAR",
+    "0 ausente = normal",
+    "1 bloqueo incompleto de la rama derecha del haz de His",
+    "2 bloqueo completo de la rama derecha del haz de His",
+    "3 bloqueo del fasc\u00edculo anterior de la rama izquierda del haz de His",
+    "4 bloqueo del fasc\u00edculo posterior de la rama izquierda del haz de His",
+    "5 bloqueo de la rama izquierda del haz de His"
+  ],
+  [
+    "ALTERACION EN CONDUCCION AURICULOVENTRICULAR",
+    "0 ausente = normal",
+    "1 bloqueo auriculoventricular de 1\u00b0 grado",
+    "2 bloqueo auriculoventricular de 2\u00b0 grado tipo Mobitz I",
+    "3 bloqueo auriculoventricular de 2\u00b0 grado tipo Mobitz II",
+    "4 bloqueo auriculoventricular de 3\u00b0 grado"
+  ],
+  [
+    "PAUSAS \"SIGNIFICATIVAS\"",
+    "0 ausentes = (<2 seg)",
+    "1 postextras\u00edstolica 2-3 seg",
+    "2 postextras\u00edstolica >3 seg",
+    "3 no postextras\u00edstolica 2-3 seg",
+    "4 no postextras\u00edstolica >3seg",
+    "5 \u00fanica",
+    "6 m\u00faltiples (2 o mas)"
+  ],
+  [
+    "ECTOPIA SUPRAVENTRICULAR",
+    "0 ausente = normal",
+    "1 dos o menos",
+    "2 tres a cinco",
+    "3 m\u00e1s de 5",
+    "4 monom\u00f3rficas",
+    "5 polim\u00f3rficas",
+    "6 aisladas",
+    "7 bigeminadas (secuencia de 3 consecutivas)",
+    "8 trigeminadas (secuencia de 3 consecutivas)",
+    "9 dupletas",
+    "11 tripletas",
+    "12 salva de taquicardia auricular (4 o m\u00e1s)",
+    "Estimaci\u00f3n de carga en 24 hrs (conteo de extras\u00edstoles totales en 30 segundos multiplicado por 2 dividido entre la FC estimada en 1 minutos multiplicado por cien)"
+  ],
+  [
+    "ECTOPIA VENTRICULAR",
+    "0 ausente = normal",
+    "1 dos o menos",
+    "2 tres a cinco",
+    "3 m\u00e1s de 5",
+    "4 monom\u00f3rficas",
+    "5 polim\u00f3rficas",
+    "6 aisladas",
+    "7 bigeminadas (secuencia de 3 consecutivas)",
+    "8 trigeminadas (secuencia de 3 consecutivas)",
+    "10 dupletas",
+    "11 salva de taquicardia ventricular no sostenida (tripleta)",
+    "12 salva de taquicardia ventricular no sostenida (4 o m\u00e1s)",
+    "Estimaci\u00f3n de carga en 24 hrs (conteo de extras\u00edstoles totales en 30 segundos multiplicado por 2 dividido entre la FC estimada en 1 minutos multiplicado por cien)"
+  ],
+  [
+    "CONCLUSION",
+    "0 electrocardiograma normal",
+    "1 electrocardiograma anormal"
+  ]
+])---", simplifyVector=FALSE)
+# Multiple findings may coexist. Preserve options without supplied codes as text.
+schema <- lapply(schema,unlist)
+nm <- strsplit("registro_ensanut tercer_electrodo calidad interpretacion_kardia fc_kardia ritmo fc eje_qrs pr_ms qrs_ms qt_ms qtc_fridericia_ms hvi hvd cai cad repolarizacion depresion_st elevacion_st ondas_q conduccion_iv conduccion_av pausas ectopia_sv ectopia_v conclusion conteo_sv_30s conteo_v_30s carga_sv_pct carga_v_pct estado"," ")[[1]]
+multi <- c(14,17:25)
+nums <- c(5,7,9:12,27:28)
+opts <- lapply(schema,function(x){
+ x <- x[-1]
+ setNames(sub("^([0-9]+) .*","\\1",x),x)
+})
+for(i in 24:25) opts[[i]] <- head(opts[[i]],-1)
+```
+
+```{r pdf-and-excel, include=FALSE}
+# Materialize only the Python program in the temporary R session directory.
+# No credentials or patient data are part of this script.
+helper <- tempfile(fileext=".py")
+writeLines(enc2utf8(r"---(import sys,json,io,base64
+import pypdfium2 as pdf
+import openpyxl as xl
+from openpyxl.styles import Font,PatternFill
+# Convert one PDF page to a PNG in memory. PDFium indexes pages from zero.
+def render(d):
+    with pdf.PdfDocument(d['path'],password=d['password']) as doc:
+        page=doc[int(d['page'])-1]
+        b=io.BytesIO()
+        page.render(scale=3).to_pil().save(b,'PNG')
+        return dict(n=len(doc),img=base64.b64encode(b.getvalue()).decode())
+# Preserve identifiers as strings and add a separate codebook sheet.
+def export(d):
+    w=xl.Workbook()
+    s=w.active
+    s.title='Lecturas'
+    s.append(d['names'])
+    for r in d['rows']:
+        s.append(r)
+        s.cell(s.max_row,1).data_type='s'
+        s.cell(s.max_row,1).number_format='@'
+    a=w.create_sheet('Diccionario')
+    a.append(['Variable','Campo','Opción / definición'])
+    for row in d['dict']:a.append(row)
+    for sheet in w:
+        sheet.freeze_panes='B2'
+        sheet.auto_filter.ref=sheet.dimensions
+        for c in sheet[1]:
+            c.font=Font(color='FFFFFF',bold=True)
+            c.fill=PatternFill('solid',fgColor='115E59')
+            sheet.column_dimensions[c.column_letter].width=([34,54,110][c.column-1] if sheet==a else max(18,len(c.value)+4))
+    w.save(d['out'])
+    return dict(ok=True)
+if __name__=='__main__':
+    try:
+        d=json.loads(sys.stdin.buffer.readline())
+        print(json.dumps(render(d) if 'path' in d else export(d)))
+    except Exception:
+        print('{"error":true}')
+
+)---"),helper,useBytes=TRUE)
+
+# Pass passwords through stdin. Only export requests use temporary JSON.
+callpy <- function(data){
+ if(!is.null(data$out)){
+  f <- tempfile(tmpdir=dest)
+  on.exit(unlink(f))
+  jsonlite::write_json(data,f,auto_unbox=TRUE,na="null")
+  res <- processx::run(py,helper,stdin=f)
+  stopifnot(isTRUE(jsonlite::fromJSON(res$stdout)$ok))
+  return(invisible(TRUE))
+ }
+ p <- processx::process$new(py,helper,stdin="|",stdout="|",stderr="|")
+ on.exit(if(p$is_alive()) p$kill())
+ p$write_input(paste0(jsonlite::toJSON(data,auto_unbox=TRUE,na="null"),"\n"))
+
+ ans <- jsonlite::fromJSON(p$read_all_output())
+ if(isTRUE(ans$error)) stop("Error de lectura o escritura")
+ ans
+}
+```
+
+```{r readings, include=FALSE}
+# Read the most recent timestamped version for an ID.
+readrec <- function(id){
+ f <- list.files(dest,paste0("^",id,"_[0-9]+[.]rds$"),full.names=TRUE)
+ if(length(f)) readRDS(tail(f,1)) else list()
+}
+# Build the dictionary directly from the same choices used in the form.
+dictionary <- list()
+for(i in 1:26) for(v in if(length(schema[[i]])>1) schema[[i]][-1] else "Entrada directa")
+ dictionary <- append(dictionary,list(c(nm[i],schema[[i]][1],v)))
+for(i in 27:31) dictionary <- append(dictionary,list(c(nm[i],"Piloto",if(i<=28)"N\u00famero de extras\u00edstoles en 30 s" else if(i<=30)"100 * 2 * conteo / FC del lector" else "Pendiente / Borrador / Completo")))
+dictionary <- append(dictionary,list(c("General","Selecci\u00f3n m\u00faltiple","Separador |. Sin c\u00f3digo se conserva el texto. Celda vac\u00eda = sin dato.")))
+# Include pending IDs. Convert 30-second counts to a percentage of reader HR.
+export <- function(path){
+ rows <- lapply(ids,function(id){
+  x <- readrec(id)
+  r <- rep(list(NA),31); r[[1]] <- id
+  for(i in 2:28){
+   v <- x[[nm[i]]]
+   if(length(v) && !is.na(v[1]) && nzchar(v[1])) r[[i]] <- if(i %in% nums || (!i %in% multi && grepl("^\\d+$",v[1]))) as.numeric(v) else paste(v,collapse="|")
+  }
+  for(i in 27:28) if(isTRUE(r[[7]]>0)) r[[i+2]] <- 200*r[[i]]/r[[7]]
+  r[[31]] <- x$estado %||% "Pendiente"
+  r
+ })
+ callpy(list(names=nm,rows=rows,dict=dictionary,out=path))
+}
+"%||%" <- function(x,y) if(is.null(x)) y else x
+```
+
+```{r layout, include=FALSE}
+# Keep the viewer and form independently scrollable.
+ui <- fluidPage(lang="es",tags$head(tags$style(HTML("
+.main-container{max-width:none!important} #header{display:none}
+body{background:#eff4f5;color:#163849;font:15px system-ui;padding:16px}
+header,.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+header{justify-content:space-between}strong{font-size:21px}
+.layout{display:grid;grid-template-columns:60fr 40fr;gap:16px}
+section{background:white;padding:16px;border-radius:12px;min-width:0}
+.scroll{height:calc(100vh - 210px);overflow:auto}
+.btn-primary{background:#086b65;border:none}.form-group{width:100%!important}
+h4{color:#08756f;font-weight:bold}.selectize-dropdown-content .option{white-space:normal}
+@media(max-width:850px){.layout{display:block}.scroll{height:55vh}}
+"))),tags$header(strong("CESPEd  /  Lectura de ECG"),textOutput("status",inline=TRUE),
+ downloadButton("xlsx","Exportar Excel")),uiOutput("main"))
+```
+
+```{r reader-session, include=FALSE}
+server <- function(input,output,session){
+ # Track the report and page separately so page changes preserve edits.
+ k <- reactiveVal(1L); pg <- reactiveVal(1L); pic <- reactiveVal(); pw <- reactiveVal()
+ revn <- reactiveVal(0); gen <- reactiveVal(0)
+ showpage <- function(j,h,key=pw()){
+  z <- tryCatch(callpy(list(path=files[j],password=key,page=h)),error=function(e)NULL)
+  if(is.null(z)){showNotification("No se pudo abrir el PDF. Verifique la contrase\u00f1a y el acceso.",type="error");return(FALSE)}
+  if(j!=k()) gen(gen()+1)
+  k(j);pg(h);pic(z);pw(key);TRUE
+ }
+ output$main <- renderUI({
+  if(is.null(pw())) return(tags$section(h4("Acceso a los informes"),passwordInput("key","Contrase\u00f1a de los PDF"),actionButton("open","Abrir",class="btn-primary")))
+  div(class="layout",tags$section(div(class="bar",actionButton("back","\u2039"),textOutput("page",inline=TRUE),actionButton("forward","\u203a"),
+   tags$label("Zoom"),tags$input(type="range",min=75,max=350,value=100,oninput="document.getElementById('viewer').style.setProperty('--zoom',this.value+'%')"),
+   tags$button(class="btn btn-default",onclick="document.getElementById('viewer').requestFullscreen()","Ampliar")),
+   div(id="viewer",class="scroll",style="background:white",uiOutput("image"))),
+   tags$section(div(class="bar",actionButton("prev","\u2039 ECG"),actionButton("nextid","ECG \u203a"),actionButton("draft","Guardar borrador"),actionButton("done","Guardar y avanzar",class="btn-primary")),
+   div(class="scroll",id="fields",uiOutput("form"))))
+ })
+ observeEvent(input$open,showpage(1,1,req(input$key)))
+ output$status <- renderText({req(pw());revn();paste(ids[k()], " \u00b7 ",readrec(ids[k()])$estado %||% "Pendiente"," \u00b7 ",sum(sapply(ids,function(id)identical(readrec(id)$estado,"Completo"))),"/",length(ids),"completos")})
+ output$page <- renderText(paste("P\u00e1gina",pg(),"de",req(pic())$n))
+ output$image <- renderUI(tags$img(id="trace",style="width:var(--zoom,100%)",src=paste0("data:image/png;base64,",req(pic())$img)))
+ observeEvent(input$back,if(pg()>1)showpage(k(),pg()-1))
+ observeEvent(input$forward,if(pg()<pic()$n)showpage(k(),pg()+1))
+ # Regenerate input names on report changes to isolate answers by ID.
+ fid <- function(i)paste0("f",gen(),"_",i)
+ output$form <- renderUI({
+  req(pw()); x <- readrec(ids[k()])
+  tagList(tags$script("document.getElementById('fields').scrollTop=0;"),strong(ids[k()]),lapply(2:28,function(i){
+   lab <- if(i<=26)schema[[i]][1] else c("Extras\u00edstoles supraventriculares en 30 s","Extras\u00edstoles ventriculares en 30 s")[i-26]
+   v <- x[[nm[i]]]
+   tagList(switch(as.character(i),"2"=h4("Registro y Kardia"),"6"=h4("Ritmo y mediciones"),"13"=h4("Hallazgos"),"23"=h4("Pausas y ectopia"),"27"=h4("Carga opcional")),
+   if(i %in% nums)numericInput(fid(i),lab,v %||% NA_real_,min=0)
+   else if(i %in% multi) checkboxGroupInput(fid(i),lab,opts[[i]],selected=v)
+   else selectInput(fid(i),lab,c("Seleccione..."="",opts[[i]]),selected=v %||% "",selectize=FALSE))
+  }),helpText("Deje en blanco lo no evaluable. Al cambiar de ECG se guarda el borrador."))
+ })
+ # Require a conclusion unless quality 3 indicates an unreadable tracing.
+ saveit <- function(done=FALSE){
+  req(pw(),!is.null(input[[fid(2)]]))
+  x <- setNames(lapply(2:28,function(i)input[[fid(i)]]),nm[2:28])
+  fail <- function(msg){showNotification(msg,type="error");FALSE}
+  for(i in nums)if(isTRUE(x[[nm[i]]]<0))return(fail("Revise los valores negativos."))
+  for(i in multi) {v <- x[[nm[i]]];if(length(v)>1 && "0"%in%v)return(fail(paste("Revise la opci\u00f3n 0 en",schema[[i]][1])))}
+  if(done && (!nzchar(x$calidad %||% "")||!nzchar(x$tercer_electrodo)||(x$calidad!="3"&&!nzchar(x$conclusion %||% ""))))return(fail("Indique electrodo, calidad y, si es interpretable, conclusi\u00f3n."))
+  id <- ids[k()];old <- readrec(id)
+  if(!done && identical(old[nm[2:28]],x))return(TRUE)
+  x$estado <- if(done)"Completo" else "Borrador"
+  tmp <- tempfile(tmpdir=dest)
+  saveRDS(x,tmp)
+  if(!file.rename(tmp,file.path(dest,paste0(id,"_",format(Sys.time(),"%Y%m%d%H%M%OS6") |> gsub(pattern="\\.",replacement="",x=_),".rds"))))return(fail("No se pudo guardar."))
+  revn(revn()+1);TRUE
+ }
+ # Save before navigation. A zero step saves without switching.
+ move <- function(delta,done=FALSE){
+  j <- k()+delta
+  if(saveit(done)){
+   showNotification("Guardado",duration=2)
+   if(delta!=0 && j %in% seq_along(ids))showpage(j,1)
+  }
+ }
+ observeEvent(input$prev,move(-1))
+ observeEvent(input$nextid,move(1))
+ observeEvent(input$draft,move(0))
+ observeEvent(input$done,move(1,TRUE))
+ output$xlsx <- downloadHandler(filename="Lecturas.xlsx",content=function(file){req(pw());export(file)})
+}
+```
+
+```{r run, echo=FALSE}
+# Attach the controls to the Shiny session created by R Markdown.
+reader <- shiny::getDefaultReactiveDomain()
+invisible(reader$onSessionEnded(function() unlink(helper)))
+server(reader$input,reader$output,reader)
+ui
+```

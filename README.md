@@ -1,9 +1,15 @@
 # Cardio app
 
-Piloto local de Shiny para un lector de ECG Kardia. Consulte LEEME.txt para el flujo de lectura y las limitaciones.
+Abra **Cardio_app.Rmd** en RStudio y pulse **Run Document**. En el equipo piloto puede abrir **Iniciar.cmd**. Mantenga la consola abierta durante la lectura.
 
-En el equipo piloto abra Iniciar.cmd. Para otros equipos instale R con shiny, jsonlite y processx. Instale las dependencias de Python con python -m pip install -r requirements.txt. Defina KARDIA_PYTHON con la ruta absoluta del ejecutable de Python. Desde esta carpeta ejecute shiny::runApp(".", host="127.0.0.1") en R.
+Use una ventana y un lector por carpeta de datos. Introduzca la contraseña del PDF, confirme el ID y guarde antes de exportar o cerrar. El Excel incluye la última versión guardada de cada ID. La calidad 3 permite terminar sin conclusión. Revise las opciones sin código y las categorías de repolarización y ectopia antes del estudio.
 
-KARDIA_SOURCE indica la carpeta de PDF (por defecto ../Kardia). KARDIA_DATA indica una carpeta privada de escritura fuera del repositorio. Use rutas absolutas para ambas variables. No guarde informes, contraseñas ni resultados en Git. El archivo .gitignore solo permite los archivos de la aplicación. Revise los archivos nuevos antes de incorporarlos.
+## Instalación
 
-[Annotated source code](ANNOTATED_CODE.md)
+Se requieren R con shiny, rmarkdown, knitr, processx y jsonlite, además de Pandoc y Python con pypdfium2, Pillow y openpyxl. El lanzador usa R 4.5.3 y el Pandoc de RStudio en Windows.
+
+- KARDIA_PYTHON indica el ejecutable de Python. El valor predeterminado usa la instalación local de Codex.
+- KARDIA_SOURCE indica la carpeta de PDF. Por defecto se usa ../Kardia. Use un PDF por ID con letras, números, guiones o guiones bajos.
+- KARDIA_DATA indica la carpeta privada de lecturas. Por defecto se usa %LOCALAPPDATA%\KardiaPilot. Las versiones guardadas y las exportaciones no tienen cifrado propio. Use almacenamiento autorizado fuera de Git.
+
+La contraseña permite abrir los PDF. Los informes pueden mostrar datos personales. Cierre el navegador y la consola al terminar.

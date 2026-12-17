@@ -1,10 +1,5 @@
 *
 !/.gitignore
-!/app.R
-!/helper.py
-!/schema.json
+!/Cardio_app.Rmd
 !/Iniciar.cmd
-!/LEEME.txt
 !/README.md
-!/requirements.txt
-!/ANNOTATED_CODE.md
