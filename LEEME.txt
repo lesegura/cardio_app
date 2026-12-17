@@ -1,0 +1,10 @@
+Piloto local de lectura de ECG | Un lector, una ventana
+Abra Iniciar.cmd en este equipo. Mantenga abierta la consola durante la sesión.
+Escriba la contraseña compartida. Verifique el ID antes de leer. Cambie de página con las flechas.
+Guarde antes de exportar o cerrar. Guardar y avanzar exige electrodo, calidad y conclusión salvo calidad 3, que no exige conclusión. Las demás respuestas son opcionales.
+Exportar Excel incluye todos los ID y la última versión guardada. Cierre el navegador y la consola al terminar.
+Los borradores y versiones se guardan sin cifrado propio en %LOCALAPPDATA%\KardiaPilot. Use solo para pruebas autorizadas. Los informes pueden mostrar datos personales.
+Se incluyen archivos PDF con nombres formados por letras, números, guion o guion bajo. Un archivo por ID.
+Las opciones múltiples se separan con |. Se conservan las opciones sin código como texto. Revise los códigos de repolarización 2 y 6, los saltos de numeración en ectopias y las opciones de HVD y depresión ST antes de comenzar el estudio.
+El lector ingresa las mediciones, incluido QTc. La carga estimada usa el conteo en 30 segundos y la frecuencia del lector.
+Esta instalación usa R 4.5.3 y el entorno Python local de Codex. No es una instalación portátil.

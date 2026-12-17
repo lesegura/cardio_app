@@ -1,0 +1,9 @@
+*
+!/.gitignore
+!/app.R
+!/helper.py
+!/schema.json
+!/Iniciar.cmd
+!/LEEME.txt
+!/README.md
+!/requirements.txt
